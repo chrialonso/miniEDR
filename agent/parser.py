@@ -87,6 +87,7 @@ class EventRecords:
     network_connect: list[NetworkConnect] = field(default_factory = list)
 
 def ensure_dirs():
+    os.makedirs(INBOX_DIR, exist_ok = True)
     os.makedirs(DONE_DIR, exist_ok = True)
     os.makedirs(BAD_DIR, exist_ok = True)
     os.makedirs(PROCESSING_DIR, exist_ok = True)
@@ -149,12 +150,42 @@ def get_records_from_spool(path: str) -> list[SpoolRecord]:
                 post_log(f"[Parser] [Error] Line {line_no}: JSON Decode error: {e}")
                 continue
 
+            if not isinstance(rec, dict):
+                post_log(f"[Parser] [Warning] {path}, line {line_no}: Expected a JSON object. Skipping.")
+                continue
+
+            event_id = rec.get("event_id")
+            event_record_id = rec.get("event_record_id")
+            time_retrieved = rec.get("time_retrieved")
+            xml = rec.get("xml")
+            channel = rec.get("channel")
+
+            if type(event_id) is not int:
+                post_log(f"[Parser] [Warning] {path}, line {line_no}: Missing or invalid event_id. Skipping")
+                continue
+
+            if type(event_record_id) is not int or event_record_id <= 0:
+                post_log(f"[Parser] [Warning] {path}, line {line_no}: Missing or invalid event_record_id. Skipping.")
+                continue
+
+            if not isinstance(time_retrieved, str) or not time_retrieved.strip():
+                post_log(f"[Parser] [Warning] {path}, line {line_no}: Missing or invalid time_retrieved. Skipping")
+                continue
+
+            if not isinstance(xml, str) or not xml.strip():
+                post_log(f"[Parser] [Warning] {path}, line {line_no}: Missing or empty XML. Skipping")
+                continue
+ 
+            if not isinstance(channel, str) or not channel.strip():
+                post_log(f"[Parser] [Warning] {path}, line {line_no}: Missing or invalid channel. Skipping.")
+                continue
+              
             records.append(SpoolRecord(
-                event_id = rec.get("event_id"),
-                event_record_id = rec.get("event_record_id"),
-                time_retrieved = rec.get("time_retrieved"),
-                xml= rec.get("xml"),
-                channel = rec.get("channel")))
+                event_id = event_id,
+                event_record_id = event_record_id,
+                time_retrieved = time_retrieved,
+                xml= xml,
+                channel = channel))
 
     return records
 
@@ -367,10 +398,13 @@ def run_parser() -> EventRecords | None:
         ensure_dirs()
 
         inbox_files: list[str] = list_inbox_jsonl()
-        post_log(f"[Parser] Moving {len(inbox_files)} files from inbox directory to processing directory")
-        move_inbox_files_to_processing(inbox_files, INBOX_DIR, PROCESSING_DIR)
+        if inbox_files:
+            post_log(f"[Parser] Moving {len(inbox_files)} files from inbox directory to processing directory")
+            move_inbox_files_to_processing(inbox_files, INBOX_DIR, PROCESSING_DIR)
 
         processing_files: list[str] = sorted(f for f in os.listdir(PROCESSING_DIR) if f.endswith(".jsonl"))
+        if not processing_files:
+            return EventRecords()
 
         event_records = parse_processing_files(conn, processing_files)
 

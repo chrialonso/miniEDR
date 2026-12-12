@@ -178,7 +178,7 @@ def powershell_disable_defender_av(record: "ProcessCreate") -> Optional[Alert]:
     return None
 
     # --- Start of Office rules ---
-
+#HIASDHIADSFAI
 def office_sus_child_process(record: "ProcessCreate") -> Optional[Alert]:
     # ATT&CK: T1047, T1204.002, T1218.010
     # Sigma: Suspicious Microsoft Office Child Process
@@ -391,7 +391,12 @@ def network_ngrok_tunnel(record: "NetworkConnect") -> Optional[Alert]:
     
 # --- End of Rules ---
 
-PROCESS_RULES = [powershell_encoding, powershell_defender_exclusion, powershell_disable_defender_av]
+PROCESS_RULES = [powershell_encoding,
+                 powershell_defender_exclusion,
+                 powershell_disable_defender_av,
+                 office_sus_child_process,
+                 crypto_mining_activity]
+
 def run_process_rules(record: "ProcessCreate") -> list[Alert]:
     alerts: list[Alert] = []
     for rule in PROCESS_RULES:
@@ -402,7 +407,10 @@ def run_process_rules(record: "ProcessCreate") -> list[Alert]:
 
     return alerts
 
-BASE_NETWORK_RULES = [network_notepad_connection, network_domain_ngrok, network_ngrok_tunnel]
+BASE_NETWORK_RULES = [network_notepad_connection,
+                      network_domain_ngrok,
+                      network_ngrok_tunnel]
+
 def run_network_rules(record: "NetworkConnect", network_rules: list[Callable[["NetworkConnect"], Optional[Alert]]]) -> list[Alert]:
     alerts: list[Alert] = []
     for rule in network_rules:
@@ -428,17 +436,23 @@ def run_detection(event_records: EventRecords, network_rules: list[Callable[["Ne
     return alerts
 
 def insert_alerts(conn: sqlite3.Connection, alerts: list[Alert], logger) -> None:
+    inserted_alerts: list[Alert] = []
     for alert in alerts:
         event_type: str | None = EVENT_TYPE_NAMES.get(alert.event_record.event_id)
-        conn.execute("""insert into alerts(rule_name, mitre, message, severity,
+        cursor = conn.execute("""insert into alerts(rule_name, mitre, message, severity,
                      timestamp, channel, record_id, event_type, event_record)
-                     values(?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                     values(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     on conflict(channel, record_id, rule_name) do nothing""",
                      (alert.rule_name, alert.mitre, alert.message, str(alert.severity), alert.timestamp,
                       alert.event_record.channel, alert.event_record.event_record_id, event_type, alert.event_to_json()))
 
-        log_alert(alert, logger)
+        if cursor.rowcount == 1:
+            inserted_alerts.append(alert)
 
     conn.commit()
+
+    for alert in inserted_alerts:
+        log_alert(alert, logger)
  
 def run_detector(event_records: EventRecords, logger: logging.Logger) -> None:
     post_log("[Detector] Starting up")

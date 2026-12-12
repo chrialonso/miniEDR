@@ -45,8 +45,11 @@ create table if not exists alerts(
     message text not null,
     severity text not null,
     timestamp text not null,
-    channel text,
-    record_id integer,
+    channel text not null,
+    record_id integer not null,
     event_type text,
     event_record text
 );
+
+create unique index if not exists alerts_unique_event_rule
+on alerts(channel, record_id, rule_name);

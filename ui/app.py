@@ -11,7 +11,7 @@ from textual.containers import Horizontal, Vertical
 from textual.reactive import reactive
 from rich.text import Text
 from ui.log_queue import log_queue, post_log 
-from agent.collector import run_collector
+from agent.collector import SysmonCollector
 from agent.parser import run_parser, EventRecords
 from agent.detector import run_detector
 from agent.maintenance import run_maintenance
@@ -138,12 +138,12 @@ class EDRApp(App):
         self._agent_thread = threading.Thread(
                 target = self._run_agent,
                 args = (self._stop_event,),
-                daemon = True)
+                daemon = False,)
         self._agent_thread.start()
 
     def on_unmount(self) -> None:
         self._stop_event.set()
-        self._agent_thread.join(timeout = 5)
+        self._agent_thread.join()
 
     def watch_selected_item(self, item) -> None:
         nav_items = self.query(".nav-item").results(Label)
@@ -267,51 +267,56 @@ class EDRApp(App):
 
     def _run_agent(self, stop_event: threading.Event) -> None:
         logger: logging.Logger = setup_logger()
+        collector = SysmonCollector()
 
         last_maintenance = datetime.now()
 
         try:
             while not stop_event.is_set():
-                state = self.agent_state
+                try:
+                    state = self.agent_state
 
-                collector_ok = True
-                if state.collector:
-                    if not state.parser:
-                        post_log("[Main] Skipping Collector: Parser is disabled")
+                    should_collect = state.collector and state.parser
+
+                    if should_collect:
+                        if not collector.is_running:
+                            collector.stop()
+                            collector.start()
                     else:
-                        collector_ok = run_collector()
+                        collector.stop()
 
-                records: EventRecords | None = None
-                if state.parser and collector_ok:
-                    records = run_parser()
-                    set_run_stats(
-                            len(records.process_create) if records else 0,
-                            len(records.network_connect) if records else 0,
-                            last_maintenance)
-                                
-                if state.detector:
-                    if records is None:
-                        if not state.parser:
-                            post_log("[Main] Skipping Detection: Parser is disabled")
-                        else:
-                            post_log("[Main] [Error] Parser failed, skipping detection")
-                    elif records.process_create or records.network_connect:
-                        run_detector(records, logger)
+                    records: EventRecords | None = None
 
-                elapsed = (datetime.now() - last_maintenance).total_seconds()
-                if elapsed>= MAINTENANCE_INTERVAL_SECONDS:
-                    if state.maintenance:
-                        run_maintenance(run_vacuum = True)
+                    if state.parser:
+                        records = run_parser()
+
+                        set_run_stats(
+                                len(records.process_create) if records else 0,
+                                len(records.network_connect) if records else 0,
+                                last_maintenance,)
+
+                    if state.detector:
+                        if records is None:
+                            if not state.parser:
+                                post_log("[Main] Skipping Detection: Parser is disabled")
+                            else:
+                                post_log("[Main] [Error] Parser failed, skipping detection")
+                        elif records.process_create or records.network_connect:
+                            run_detector(records, logger)
+
+                    elapsed = (datetime.now() - last_maintenance).total_seconds()
+
+                    if (elapsed >= MAINTENANCE_INTERVAL_SECONDS and state.maintenance):
+                        run_maintenance(run_vacuum= True)
                         last_maintenance = datetime.now()
 
-                # Poll in short increments rather than a single long sleep so that a 
-                # SIGINT/ SIGTERM is acted on quickly instead of waiting up to LOOP_INTERVAL seconds
-                for _ in range(LOOP_INTERVAL * 2):
-                    if stop_event.is_set():
-                        break
-                    stop_event.wait(timeout = 0.5)
-        except Exception as e:
-            post_log(f"[Main] [Error] Unhandled exception in agent loop: {e}")
+                except Exception as e:
+                    post_log(f"[Main] [Error] Unhandled exception in agent loop: {e}")
+
+                stop_event.wait(LOOP_INTERVAL)
+
+        finally:
+            collector.stop()
 
     def refresh_alerts(self) -> None:
         self.query_one("#view_alerts", AlertsView).load_alerts()
